@@ -66,6 +66,7 @@
   let selectedTMDB = null
   let tmdbSearchQuery = ''
   let tmdbSearchId = ''
+  let idDouble = false          // ID TMDB présent en film ET en série
   let tmdbSearchType = 'movie'  // 'movie' | 'tv' | 'game' — toggle pour la recherche manuelle
   let igdbResults = []          // résultats recherche IGDB (mode Jeu)
   let elysiumStatus = null      // {status: 'start'|'uploading'|'ok'|'error'|'skip', msg}
@@ -1752,6 +1753,7 @@
   async function manualTMDBSearch() {
     tmdbSearchLoading = true
     tmdbAmbiguous = false
+    idDouble = false
     rechercheMessage = ''
     try {
       // ===== Mode Jeu : recherche IGDB =====
@@ -1770,9 +1772,30 @@
       }
       // ===== Mode Film/Série : TMDB =====
       if (tmdbSearchId) {
-        const movie = await TMDBGetByID(parseInt(tmdbSearchId), tmdbSearchType)
-        if (movie) movie.media_type = tmdbSearchType
-        tmdbResults = movie ? [movie] : []
+        // TMDB numérote films et séries SÉPARÉMENT : un même ID peut désigner
+        // un film ET une série sans rapport (306567 = la série « Recap » et le
+        // film « Derecho de playa »). Ne demander que le type sélectionné
+        // donnait le film en silence. On interroge les deux et on fait choisir.
+        const id = parseInt(tmdbSearchId)
+        const [film, serie] = await Promise.allSettled([TMDBGetByID(id, 'movie'), TMDBGetByID(id, 'tv')])
+        const trouves = []
+        if (film.status === 'fulfilled' && film.value && (film.value.title || film.value.name)) trouves.push({ ...film.value, media_type: 'movie' })
+        if (serie.status === 'fulfilled' && serie.value && (serie.value.name || serie.value.title)) trouves.push({ ...serie.value, media_type: 'tv' })
+        // Le type sélectionné passe en premier dans la liste.
+        trouves.sort((a, b) => (a.media_type === tmdbSearchType ? -1 : 0) - (b.media_type === tmdbSearchType ? -1 : 0))
+        tmdbResults = trouves
+        idDouble = trouves.length === 2
+        if (idDouble) {
+          addLog('TMDB', `⚠ ID ${id} : existe en film (« ${trouves.find(t => t.media_type === 'movie').title} ») ET en série (« ${trouves.find(t => t.media_type === 'tv').name} ») — choix demandé`)
+          tmdbAmbiguous = true
+          tmdbSearchLoading = false
+          return
+        }
+        if (trouves.length === 1 && trouves[0].media_type !== tmdbSearchType) {
+          addLog('TMDB', `ID ${id} : trouvé en ${trouves[0].media_type === 'tv' ? 'série' : 'film'} seulement — type basculé`)
+          tmdbSearchType = trouves[0].media_type
+        }
+        if (!trouves.length) rechercheMessage = `Aucun film ni série avec l'ID TMDB ${id}.`
       } else if (tmdbSearchQuery) {
         const all = await TMDBSearch(tmdbSearchQuery) || []
         // Filtre par type sélectionné, puis ESTAMPILLE le type choisi
@@ -2236,9 +2259,12 @@
 
   async function searchUnified() {
     const q = tmdbSearchQuery.trim()
-    if (!q) return
+    // Le bouton « Chercher » ignorait le champ ID TMDB : seule la touche
+    // Entrée dans ce champ lançait la recherche par ID.
+    if (!q) { if (String(tmdbSearchId).trim()) return manualTMDBSearch(); return }
     unifiedLoading = true
     rechercheMessage = ''   // l'échec de la recherche auto ne vaut plus pour celle-ci
+    idDouble = false
     unifiedResults = []
     hydrackerResults = []
     tmdbResults = []
@@ -2869,11 +2895,12 @@
         <div class="ambig-box">
           <div class="ambig-title">
             <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v3.75m0 3.5h.008M10.34 3.94 2.7 16.12A1.5 1.5 0 0 0 4 18.4h16a1.5 1.5 0 0 0 1.3-2.28L13.66 3.94a1.5 1.5 0 0 0-2.62 0Z"/></svg>
-            {tmdbResults.length > 1 ? 'Plusieurs résultats — choisis la bonne fiche :' : 'Vérifie que c’est bien la bonne fiche :'}
+            {idDouble ? `L'ID TMDB ${tmdbSearchId} existe en film ET en série — choisis :`
+              : tmdbResults.length > 1 ? 'Plusieurs résultats — choisis la bonne fiche :' : 'Vérifie que c’est bien la bonne fiche :'}
           </div>
           <div class="ambig-list">
             {#each tmdbResults.slice(0,8) as m}
-              <button class="ambig-item" on:click={() => selectTMDB(m)}>
+              <button class="ambig-item" on:click={() => { if (idDouble) { tmdbSearchType = m.media_type; idDouble = false } selectTMDB(m) }}>
                 {#if m.poster_path}
                   <img src="https://image.tmdb.org/t/p/w92{m.poster_path}" alt="" />
                 {:else if m._poster_full}
@@ -2883,7 +2910,7 @@
                 {/if}
                 <div>
                   <div class="ambig-name">{m.title || m.name}</div>
-                  <div class="ambig-year">{(m.release_date || m.first_air_date || '').slice(0,4)} · {m.media_type}</div>
+                  <div class="ambig-year">{(m.release_date || m.first_air_date || '').slice(0,4)} · {m.media_type === 'tv' ? 'Série' : m.media_type === 'movie' ? 'Film' : m.media_type}</div>
                 </div>
               </button>
             {/each}
